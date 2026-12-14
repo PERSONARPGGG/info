@@ -1,0 +1,27 @@
+[임시 데이터] 이 파일(data.txt)의 내용을 지우고 원하는 글을 붙여넣으세요.
+
+첫 번째 문단입니다. PC에서 마우스 휠을 내리면 모바일 화면도 똑같이 내려갑니다.
+줄바꿈은 그대로 유지되고, 빈 줄은 문단 구분이 됩니다.
+
+두 번째 문단입니다. 가나다라마바사 아자차카타파하. 가나다라마바사 아자차카타파하.
+가나다라마바사 아자차카타파하. 가나다라마바사 아자차카타파하.
+
+세 번째 문단입니다. Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua.
+
+네 번째 문단입니다. 스크롤이 길어지도록 문단을 더 넣어둡니다.
+가나다라마바사 아자차카타파하. 가나다라마바사 아자차카타파하.
+가나다라마바사 아자차카타파하. 가나다라마바사 아자차카타파하.
+
+다섯 번째 문단입니다. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.
+
+여섯 번째 문단입니다. 가나다라마바사 아자차카타파하. 가나다라마바사 아자차카타파하.
+가나다라마바사 아자차카타파하. 가나다라마바사 아자차카타파하.
+
+일곱 번째 문단입니다. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur.
+
+여덟 번째 문단입니다. 가나다라마바사 아자차카타파하. 가나다라마바사 아자차카타파하.
+가나다라마바사 아자차카타파하. 가나다라마바사 아자차카타파하.
+
+아홉 번째 문단입니다. Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum.
+
+열 번째 문단입니다. 끝.

@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Live Scroll Share</title>
+<style>
+  :root { color-scheme: light dark; }
+  html, body { margin: 0; height: 100%; }
+  body { font-family: -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; background: #fff; color: #111; }
+  @media (prefers-color-scheme: dark) { body { background: #111; color: #eee; } }
+  #scroller { height: 100vh; height: 100dvh; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+  body.viewer #scroller { overflow: hidden; touch-action: none; } /* 뷰어는 호스트만 스크롤 */
+  #content { max-width: 720px; margin: 0 auto; padding: 24px 20px 40vh; font-size: 18px; line-height: 1.8; white-space: pre-wrap; word-break: keep-all; overflow-wrap: anywhere; }
+  #status { position: fixed; top: env(safe-area-inset-top, 0); right: 8px; margin-top: 8px; padding: 4px 10px; border-radius: 999px; font-size: 12px; background: rgba(0,0,0,.65); color: #fff; z-index: 10; }
+  #status.ok { background: rgba(20,140,60,.85); }
+  #bar { position: fixed; left: 8px; top: 8px; z-index: 10; display: none; gap: 6px; }
+  body.host #bar { display: flex; }
+  #bar button { font-size: 12px; padding: 4px 10px; border-radius: 8px; border: 0; background: rgba(0,0,0,.65); color: #fff; cursor: pointer; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <button id="reload">data.txt 새로고침</button>
+  <button id="copy">모바일 링크 복사</button>
+</div>
+<div id="status">연결 중…</div>
+<div id="scroller"><div id="content"></div></div>
+
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+// ===== 설정 =====
+// 본인만의 고유한 값으로 바꾸세요 (아무 영문/숫자). 호스트와 뷰어가 같은 값을 써야 연결됩니다.
+const ROOM_ID = "myroom-change-this-123";
+// ================
+
+const params = new URLSearchParams(location.search);
+const isHost = params.has("host");
+document.body.classList.add(isHost ? "host" : "viewer");
+
+const scroller = document.getElementById("scroller");
+const contentEl = document.getElementById("content");
+const statusEl = document.getElementById("status");
+const setStatus = (t, ok) => { statusEl.textContent = t; statusEl.className = ok ? "ok" : ""; };
+
+let text = "";
+function render(t) { text = t; contentEl.textContent = t; }
+
+// 스크롤 위치는 비율(0~1)로 주고받음 → 화면 크기가 달라도 같은 위치
+const maxScroll = () => Math.max(1, scroller.scrollHeight - scroller.clientHeight);
+
+async function loadFile() {
+  const r = await fetch("data.txt?t=" + Date.now(), { cache: "no-store" });
+  if (!r.ok) throw new Error("data.txt 로드 실패");
+  return r.text();
+}
+
+const PEER_ID = "scrollshare-" + ROOM_ID;
+const peerOpts = {}; // 필요시 자체 PeerJS 서버 지정 가능
+
+if (isHost) {
+  const conns = new Set();
+  const send = (m) => conns.forEach(c => c.open && c.send(m));
+  const updCount = () => setStatus("호스트 · 시청자 " + conns.size + "명", true);
+
+  loadFile().then(render).catch(e => setStatus(e.message));
+
+  const peer = new Peer(PEER_ID, peerOpts);
+  peer.on("open", () => { updCount(); });
+  peer.on("error", e => setStatus(e.type === "unavailable-id" ? "이미 호스트 탭이 열려있음" : "오류: " + e.type));
+  peer.on("connection", c => {
+    c.on("open", () => {
+      conns.add(c); updCount();
+      c.send({ type: "text", text });
+      c.send({ type: "scroll", p: scroller.scrollTop / maxScroll() });
+    });
+    c.on("close", () => { conns.delete(c); updCount(); });
+    c.on("error", () => { conns.delete(c); updCount(); });
+  });
+
+  let ticking = false;
+  scroller.addEventListener("scroll", () => {
+    if (ticking) return;
+    ticking = true;
+    requestAnimationFrame(() => { ticking = false; send({ type: "scroll", p: scroller.scrollTop / maxScroll() }); });
+  }, { passive: true });
+  window.addEventListener("resize", () => send({ type: "scroll", p: scroller.scrollTop / maxScroll() }));
+
+  document.getElementById("reload").onclick = async () => {
+    try { render(await loadFile()); send({ type: "text", text }); } catch (e) { setStatus(e.message); }
+  };
+  document.getElementById("copy").onclick = () => {
+    const url = location.origin + location.pathname;
+    navigator.clipboard.writeText(url).then(() => setStatus("링크 복사됨: " + url, true));
+  };
+} else {
+  let target = 0, cur = 0, raf = 0;
+  const step = () => {
+    cur += (target - cur) * 0.35;           // 부드럽게 따라가기
+    if (Math.abs(target - cur) < 0.5) cur = target;
+    scroller.scrollTop = cur;
+    raf = cur === target ? 0 : requestAnimationFrame(step);
+  };
+  let lastP = 0;
+  const apply = (p) => { lastP = p; target = p * maxScroll(); if (!raf) raf = requestAnimationFrame(step); };
+  window.addEventListener("resize", () => apply(lastP));
+
+  function connect() {
+    setStatus("연결 중…");
+    const peer = new Peer(peerOpts);
+    peer.on("open", () => {
+      const c = peer.connect(PEER_ID, { reliable: false });
+      let gotData = false;
+      c.on("open", () => setStatus("실시간 연결됨", true));
+      c.on("data", m => {
+        gotData = true;
+        if (m.type === "text") { render(m.text); apply(lastP); }
+        else if (m.type === "scroll") apply(m.p);
+      });
+      c.on("close", () => { setStatus("끊김 · 재연결 중…"); peer.destroy(); setTimeout(connect, 2000); });
+      setTimeout(() => { if (!gotData) { setStatus("호스트 대기 중…"); peer.destroy(); setTimeout(connect, 2000); } }, 8000);
+    });
+    peer.on("error", () => { setStatus("호스트 대기 중…"); peer.destroy(); setTimeout(connect, 3000); });
+  }
+  // 호스트 접속 전에도 data.txt를 먼저 보여줌
+  loadFile().then(render).catch(() => {});
+  connect();
+}
+</script>
+</body>
+</html>
