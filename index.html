@@ -106,9 +106,17 @@ function start(role) {
     const t = await r.text(); render(t); return t;
   }
   const LS = "scrollshare_text_" + ROOM_ID;
-  const hostText = () => localStorage.getItem(LS);
-  if (role === "host" && hostText() !== null) render(hostText());
-  else loadFile().catch(e => setStatus(e.message));
+  const LSB = LS + "_base";   // 마지막으로 본 data.txt 내용
+  let onLoaded = () => {};
+  if (role === "host") {
+    // data.txt가 바뀌었으면 옛 편집본을 버리고 새 data.txt 사용, 안 바뀌었으면 편집본 유지
+    loadFile().then(t => {
+      const edited = localStorage.getItem(LS);
+      if (t !== localStorage.getItem(LSB)) { localStorage.setItem(LSB, t); localStorage.removeItem(LS); }
+      else if (edited !== null) render(edited);
+      onLoaded();
+    }).catch(e => setStatus(e.message));
+  } else loadFile().catch(e => setStatus(e.message));
 
   // 위치는 (맨 위 위치 / 전체 높이) 비율로 주고받음
   const getP = () => scroller.scrollTop / scroller.scrollHeight;
@@ -144,7 +152,9 @@ function start(role) {
       timer = setTimeout(sendPos, wait);
     }, { passive: true });
     setInterval(() => sendPos(true), 2000);   // 하트비트
-    const sendText = () => publish(T_TEXT, { t: stamp(), text: contentEl.textContent }, true);
+    let loaded = false;
+    const sendText = () => { if (loaded) publish(T_TEXT, { t: stamp(), text: contentEl.textContent }, true); };
+    onLoaded = () => { loaded = true; sendText(); };
     clients.forEach(c => c.on("connect", () => { sendPos(true); sendText(); }));
 
     // 편집
@@ -156,7 +166,7 @@ function start(role) {
       editor.classList.remove("on"); sendText(); setStatus("저장·전송됨", true); setTimeout(refreshStatus, 1500);
     };
     document.getElementById("reload").onclick = async () => {
-      try { localStorage.removeItem(LS); await loadFile(); sendText(); setStatus("data.txt로 초기화됨", true); setTimeout(refreshStatus, 1500); }
+      try { localStorage.removeItem(LS); localStorage.setItem(LSB, await loadFile()); sendText(); setStatus("data.txt로 초기화됨", true); setTimeout(refreshStatus, 1500); }
       catch (e) { setStatus(e.message); }
     };
     setInterval(refreshStatus, 3000);
