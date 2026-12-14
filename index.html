@@ -6,125 +6,159 @@
 <title>Live Scroll Share</title>
 <style>
   :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; }
   body { font-family: -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; background: #fff; color: #111; }
   @media (prefers-color-scheme: dark) { body { background: #111; color: #eee; } }
-  #scroller { height: 100vh; height: 100dvh; overflow-y: auto; -webkit-overflow-scrolling: touch; }
-  body.viewer #scroller { overflow: hidden; touch-action: none; } /* 뷰어는 호스트만 스크롤 */
-  #content { max-width: 720px; margin: 0 auto; padding: 24px 20px 40vh; font-size: 18px; line-height: 1.8; white-space: pre-wrap; word-break: keep-all; overflow-wrap: anywhere; }
-  #status { position: fixed; top: env(safe-area-inset-top, 0); right: 8px; margin-top: 8px; padding: 4px 10px; border-radius: 999px; font-size: 12px; background: rgba(0,0,0,.65); color: #fff; z-index: 10; }
-  #status.ok { background: rgba(20,140,60,.85); }
-  #bar { position: fixed; left: 8px; top: 8px; z-index: 10; display: none; gap: 6px; }
+
+  /* 역할 선택 */
+  #picker { height: 100vh; height: 100dvh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 20px; }
+  #picker h1 { font-size: 20px; margin: 0 0 8px; }
+  #picker button { width: 260px; padding: 18px; font-size: 17px; border: 0; border-radius: 14px; background: #2563eb; color: #fff; cursor: pointer; }
+  #picker button.guest { background: #16a34a; }
+  #picker small { opacity: .6; }
+  #app { display: none; }
+  body.running #picker { display: none; }
+  body.running #app { display: block; }
+
+  /* 앱: 모바일 = 전체화면, PC = 아이폰 크기 프레임 */
+  #frame { height: 100vh; height: 100dvh; position: relative; }
+  @media (min-width: 700px) {
+    body.running { background: #e5e7eb; display: flex; align-items: center; justify-content: center; }
+    @media (prefers-color-scheme: dark) { body.running { background: #000; } }
+    #app { width: 390px; height: min(844px, calc(100vh - 32px)); border-radius: 36px; overflow: hidden; border: 10px solid #222; background: #fff; box-shadow: 0 10px 40px rgba(0,0,0,.35); position: relative; }
+    @media (prefers-color-scheme: dark) { #app { background: #111; } }
+    #frame { height: 100%; }
+  }
+  #scroller { height: 100%; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: none; }
+  body.viewer #scroller { overflow: hidden; touch-action: none; }
+  #content { padding: 56px 20px 40vh; font-size: 18px; line-height: 1.8; white-space: pre-wrap; word-break: keep-all; overflow-wrap: anywhere; }
+  #status { position: absolute; top: calc(env(safe-area-inset-top, 0px) + 8px); right: 8px; padding: 4px 10px; border-radius: 999px; font-size: 12px; background: rgba(0,0,0,.65); color: #fff; z-index: 10; }
+  #status.ok { background: rgba(20,140,60,.9); }
+  #bar { position: absolute; left: 8px; top: calc(env(safe-area-inset-top, 0px) + 8px); z-index: 10; display: none; gap: 6px; }
   body.host #bar { display: flex; }
   #bar button { font-size: 12px; padding: 4px 10px; border-radius: 8px; border: 0; background: rgba(0,0,0,.65); color: #fff; cursor: pointer; }
 </style>
 </head>
 <body>
-<div id="bar">
-  <button id="reload">data.txt 새로고침</button>
-  <button id="copy">모바일 링크 복사</button>
-</div>
-<div id="status">연결 중…</div>
-<div id="scroller"><div id="content"></div></div>
 
-<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<div id="picker">
+  <h1>Live Scroll Share</h1>
+  <button id="pickHost">호스트 (PC · 스크롤 조작)</button>
+  <button id="pickGuest" class="guest">게스트 (모바일 · 보기만)</button>
+  <small>호스트가 휠을 내리면 게스트 화면이 똑같이 내려갑니다</small>
+</div>
+
+<div id="app">
+  <div id="frame">
+    <div id="bar">
+      <button id="reload">data.txt 새로고침</button>
+      <button id="back">역할 변경</button>
+    </div>
+    <div id="status">연결 중…</div>
+    <div id="scroller"><div id="content"></div></div>
+  </div>
+</div>
+
+<script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
 <script>
 // ===== 설정 =====
-// 본인만의 고유한 값으로 바꾸세요 (아무 영문/숫자). 호스트와 뷰어가 같은 값을 써야 연결됩니다.
-const ROOM_ID = "myroom-change-this-123";
+// 본인만 아는 값으로 바꾸세요. 호스트/게스트가 같은 값을 써야 연결됩니다.
+const ROOM_ID = "r7k3q9x2m5v8-scroll";
+// 공개 MQTT 브로커 (둘 다 동시에 사용 → 하나가 막혀도 동작)
+const BROKERS = ["wss://broker.emqx.io:8084/mqtt", "wss://broker.hivemq.com:8884/mqtt"];
 // ================
 
+const T_SCROLL = "scrollshare/" + ROOM_ID + "/s";
+const T_VER = "scrollshare/" + ROOM_ID + "/v";
+
 const params = new URLSearchParams(location.search);
-const isHost = params.has("host");
-document.body.classList.add(isHost ? "host" : "viewer");
+const role = params.has("host") ? "host" : params.has("guest") ? "guest" : null;
 
-const scroller = document.getElementById("scroller");
-const contentEl = document.getElementById("content");
-const statusEl = document.getElementById("status");
-const setStatus = (t, ok) => { statusEl.textContent = t; statusEl.className = ok ? "ok" : ""; };
+document.getElementById("pickHost").onclick = () => { location.search = "?host"; };
+document.getElementById("pickGuest").onclick = () => { location.search = "?guest"; };
+document.getElementById("back").onclick = () => { location.search = ""; };
 
-let text = "";
-function render(t) { text = t; contentEl.textContent = t; }
+if (role) start(role);
 
-// 스크롤 위치는 비율(0~1)로 주고받음 → 화면 크기가 달라도 같은 위치
-const maxScroll = () => Math.max(1, scroller.scrollHeight - scroller.clientHeight);
+function start(role) {
+  document.body.classList.add("running", role === "host" ? "host" : "viewer");
+  const scroller = document.getElementById("scroller");
+  const contentEl = document.getElementById("content");
+  const statusEl = document.getElementById("status");
+  const setStatus = (t, ok) => { statusEl.textContent = t; statusEl.className = ok ? "ok" : ""; };
 
-async function loadFile() {
-  const r = await fetch("data.txt?t=" + Date.now(), { cache: "no-store" });
-  if (!r.ok) throw new Error("data.txt 로드 실패");
-  return r.text();
-}
-
-const PEER_ID = "scrollshare-" + ROOM_ID;
-const peerOpts = {}; // 필요시 자체 PeerJS 서버 지정 가능
-
-if (isHost) {
-  const conns = new Set();
-  const send = (m) => conns.forEach(c => c.open && c.send(m));
-  const updCount = () => setStatus("호스트 · 시청자 " + conns.size + "명", true);
-
-  loadFile().then(render).catch(e => setStatus(e.message));
-
-  const peer = new Peer(PEER_ID, peerOpts);
-  peer.on("open", () => { updCount(); });
-  peer.on("error", e => setStatus(e.type === "unavailable-id" ? "이미 호스트 탭이 열려있음" : "오류: " + e.type));
-  peer.on("connection", c => {
-    c.on("open", () => {
-      conns.add(c); updCount();
-      c.send({ type: "text", text });
-      c.send({ type: "scroll", p: scroller.scrollTop / maxScroll() });
-    });
-    c.on("close", () => { conns.delete(c); updCount(); });
-    c.on("error", () => { conns.delete(c); updCount(); });
-  });
-
-  let ticking = false;
-  scroller.addEventListener("scroll", () => {
-    if (ticking) return;
-    ticking = true;
-    requestAnimationFrame(() => { ticking = false; send({ type: "scroll", p: scroller.scrollTop / maxScroll() }); });
-  }, { passive: true });
-  window.addEventListener("resize", () => send({ type: "scroll", p: scroller.scrollTop / maxScroll() }));
-
-  document.getElementById("reload").onclick = async () => {
-    try { render(await loadFile()); send({ type: "text", text }); } catch (e) { setStatus(e.message); }
-  };
-  document.getElementById("copy").onclick = () => {
-    const url = location.origin + location.pathname;
-    navigator.clipboard.writeText(url).then(() => setStatus("링크 복사됨: " + url, true));
-  };
-} else {
-  let target = 0, cur = 0, raf = 0;
-  const step = () => {
-    cur += (target - cur) * 0.35;           // 부드럽게 따라가기
-    if (Math.abs(target - cur) < 0.5) cur = target;
-    scroller.scrollTop = cur;
-    raf = cur === target ? 0 : requestAnimationFrame(step);
-  };
-  let lastP = 0;
-  const apply = (p) => { lastP = p; target = p * maxScroll(); if (!raf) raf = requestAnimationFrame(step); };
-  window.addEventListener("resize", () => apply(lastP));
-
-  function connect() {
-    setStatus("연결 중…");
-    const peer = new Peer(peerOpts);
-    peer.on("open", () => {
-      const c = peer.connect(PEER_ID, { reliable: false });
-      let gotData = false;
-      c.on("open", () => setStatus("실시간 연결됨", true));
-      c.on("data", m => {
-        gotData = true;
-        if (m.type === "text") { render(m.text); apply(lastP); }
-        else if (m.type === "scroll") apply(m.p);
-      });
-      c.on("close", () => { setStatus("끊김 · 재연결 중…"); peer.destroy(); setTimeout(connect, 2000); });
-      setTimeout(() => { if (!gotData) { setStatus("호스트 대기 중…"); peer.destroy(); setTimeout(connect, 2000); } }, 8000);
-    });
-    peer.on("error", () => { setStatus("호스트 대기 중…"); peer.destroy(); setTimeout(connect, 3000); });
+  const render = (t) => { contentEl.textContent = t; };
+  async function loadFile() {
+    const r = await fetch("data.txt?t=" + Date.now(), { cache: "no-store" });
+    if (!r.ok) throw new Error("data.txt 로드 실패");
+    render(await r.text());
   }
-  // 호스트 접속 전에도 data.txt를 먼저 보여줌
-  loadFile().then(render).catch(() => {});
-  connect();
+  loadFile().catch(e => setStatus(e.message));
+
+  // 위치는 (맨 위 위치 / 전체 높이) 비율로 주고받음
+  const getP = () => scroller.scrollTop / scroller.scrollHeight;
+  let seq = 0;
+  const stamp = () => Date.now() * 1000 + (seq++ % 1000);
+
+  // 브로커 연결 (전부 동시에)
+  const clients = BROKERS.map(url => {
+    const c = mqtt.connect(url, { clientId: "ss_" + Math.random().toString(16).slice(2), clean: true, reconnectPeriod: 2000, connectTimeout: 8000, keepalive: 20 });
+    c.on("connect", () => { if (role === "guest") c.subscribe([T_SCROLL, T_VER], { qos: 0 }); refreshStatus(); });
+    c.on("close", refreshStatus);
+    c.on("error", () => {});
+    return c;
+  });
+  const live = () => clients.filter(c => c.connected);
+  const publish = (topic, obj, retain) => live().forEach(c => c.publish(topic, JSON.stringify(obj), { qos: 0, retain: !!retain }));
+
+  let hostAliveAt = 0;
+  function refreshStatus() {
+    const n = live().length;
+    if (role === "host") return setStatus(n ? "호스트 ON · 서버 " + n + "/" + BROKERS.length : "서버 연결 중…", n > 0);
+    if (!n) return setStatus("서버 연결 중…");
+    setStatus(Date.now() - hostAliveAt < 7000 ? "실시간 연결됨" : "호스트 대기 중…", Date.now() - hostAliveAt < 7000);
+  }
+
+  if (role === "host") {
+    let timer = 0, last = 0;
+    const sendPos = () => { timer = 0; last = Date.now(); publish(T_SCROLL, { t: stamp(), p: getP() }, true); };
+    scroller.addEventListener("scroll", () => {
+      if (timer) return;
+      const wait = Math.max(0, 50 - (Date.now() - last)); // 최대 초당 20회
+      timer = setTimeout(sendPos, wait);
+    }, { passive: true });
+    setInterval(sendPos, 2000);               // 하트비트 + 늦게 들어온 게스트용
+    clients.forEach(c => c.on("connect", sendPos));
+    document.getElementById("reload").onclick = async () => {
+      try { await loadFile(); publish(T_VER, { t: stamp() }, true); setStatus("새로고침 전송됨", true); setTimeout(refreshStatus, 1500); }
+      catch (e) { setStatus(e.message); }
+    };
+    setInterval(refreshStatus, 3000);
+  } else {
+    let lastT = 0, lastVer = 0, lastP = 0;
+    let target = 0, cur = 0, raf = 0;
+    const step = () => {
+      cur += (target - cur) * 0.35;
+      if (Math.abs(target - cur) < 0.5) cur = target;
+      scroller.scrollTop = cur;
+      raf = cur === target ? 0 : requestAnimationFrame(step);
+    };
+    const apply = (p) => { lastP = p; target = p * scroller.scrollHeight; if (!raf) raf = requestAnimationFrame(step); };
+    window.addEventListener("resize", () => apply(lastP));
+
+    clients.forEach(c => c.on("message", (topic, payload, packet) => {
+      let m; try { m = JSON.parse(payload.toString()); } catch { return; }
+      if (topic === T_SCROLL) {
+        if (!packet.retain) hostAliveAt = Date.now();   // 저장된 옛 메시지는 '호스트 살아있음'으로 안 침
+        if (m.t > lastT) { lastT = m.t; apply(m.p); }
+        refreshStatus();
+      } else if (topic === T_VER) {
+        if (m.t > lastVer) { lastVer = m.t; loadFile().then(() => apply(lastP)).catch(() => {}); }
+      }
+    }));
+    setInterval(refreshStatus, 1500);
+  }
 }
 </script>
 </body>
