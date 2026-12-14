@@ -37,6 +37,12 @@
   #status.ok { background: rgba(20,140,60,.9); }
   #bar { position: absolute; left: 8px; top: calc(env(safe-area-inset-top, 0px) + 8px); z-index: 10; display: none; gap: 6px; }
   body.host #bar { display: flex; }
+  #editor { position: absolute; inset: 0; z-index: 20; display: none; flex-direction: column; background: inherit; background-color: Canvas; }
+  #editor.on { display: flex; }
+  #editor textarea { flex: 1; width: 100%; border: 0; outline: 0; resize: none; padding: 56px 20px 20px; font: inherit; font-size: 16px; line-height: 1.7; background: transparent; color: inherit; }
+  #editor .ebar { position: absolute; top: 8px; left: 8px; right: 8px; display: flex; gap: 6px; }
+  #editor .ebar button { font-size: 13px; padding: 5px 12px; border-radius: 8px; border: 0; background: #2563eb; color: #fff; cursor: pointer; }
+  #editor .ebar button.sub { background: rgba(0,0,0,.65); }
   #bar button { font-size: 12px; padding: 4px 10px; border-radius: 8px; border: 0; background: rgba(0,0,0,.65); color: #fff; cursor: pointer; }
 </style>
 </head>
@@ -52,11 +58,16 @@
 <div id="app">
   <div id="frame">
     <div id="bar">
-      <button id="reload">data.txt 새로고침</button>
+      <button id="edit">편집</button>
+      <button id="reload">data.txt로 초기화</button>
       <button id="back">역할 변경</button>
     </div>
     <div id="status">연결 중…</div>
     <div id="scroller"><div id="content"></div></div>
+    <div id="editor">
+      <div class="ebar"><button id="done">완료</button><button id="cancel" class="sub">취소</button></div>
+      <textarea id="ta" placeholder="여기에 글을 붙여넣고 [완료]를 누르세요" spellcheck="false"></textarea>
+    </div>
   </div>
 </div>
 
@@ -70,7 +81,7 @@ const BROKERS = ["wss://broker.emqx.io:8084/mqtt", "wss://broker.hivemq.com:8884
 // ================
 
 const T_SCROLL = "scrollshare/" + ROOM_ID + "/s";
-const T_VER = "scrollshare/" + ROOM_ID + "/v";
+const T_TEXT = "scrollshare/" + ROOM_ID + "/x";
 
 const params = new URLSearchParams(location.search);
 const role = params.has("host") ? "host" : params.has("guest") ? "guest" : null;
@@ -92,9 +103,12 @@ function start(role) {
   async function loadFile() {
     const r = await fetch("data.txt?t=" + Date.now(), { cache: "no-store" });
     if (!r.ok) throw new Error("data.txt 로드 실패");
-    render(await r.text());
+    const t = await r.text(); render(t); return t;
   }
-  loadFile().catch(e => setStatus(e.message));
+  const LS = "scrollshare_text_" + ROOM_ID;
+  const hostText = () => localStorage.getItem(LS);
+  if (role === "host" && hostText() !== null) render(hostText());
+  else loadFile().catch(e => setStatus(e.message));
 
   // 위치는 (맨 위 위치 / 전체 높이) 비율로 주고받음
   const getP = () => scroller.scrollTop / scroller.scrollHeight;
@@ -104,7 +118,7 @@ function start(role) {
   // 브로커 연결 (전부 동시에)
   const clients = BROKERS.map(url => {
     const c = mqtt.connect(url, { clientId: "ss_" + Math.random().toString(16).slice(2), clean: true, reconnectPeriod: 2000, connectTimeout: 8000, keepalive: 20 });
-    c.on("connect", () => { if (role === "guest") c.subscribe([T_SCROLL, T_VER], { qos: 0 }); refreshStatus(); });
+    c.on("connect", () => { if (role === "guest") c.subscribe([T_SCROLL, T_TEXT], { qos: 0 }); refreshStatus(); });
     c.on("close", refreshStatus);
     c.on("error", () => {});
     return c;
@@ -121,25 +135,36 @@ function start(role) {
   }
 
   if (role === "host") {
-    let timer = 0, last = 0;
-    const sendPos = () => { timer = 0; last = Date.now(); publish(T_SCROLL, { t: stamp(), p: getP() }, true); };
+    let timer = 0, last = 0, idle = 0;
+    const sendPos = (retain) => { timer = 0; last = Date.now(); publish(T_SCROLL, { t: stamp(), p: getP() }, retain === true); };
     scroller.addEventListener("scroll", () => {
+      clearTimeout(idle); idle = setTimeout(() => sendPos(true), 200);   // 멈추면 저장용(retain) 1회
       if (timer) return;
-      const wait = Math.max(0, 50 - (Date.now() - last)); // 최대 초당 20회
+      const wait = Math.max(0, 16 - (Date.now() - last));                // 이동 중엔 retain 없이 빠르게
       timer = setTimeout(sendPos, wait);
     }, { passive: true });
-    setInterval(sendPos, 2000);               // 하트비트 + 늦게 들어온 게스트용
-    clients.forEach(c => c.on("connect", sendPos));
+    setInterval(() => sendPos(true), 2000);   // 하트비트
+    const sendText = () => publish(T_TEXT, { t: stamp(), text: contentEl.textContent }, true);
+    clients.forEach(c => c.on("connect", () => { sendPos(true); sendText(); }));
+
+    // 편집
+    const editor = document.getElementById("editor"), ta = document.getElementById("ta");
+    document.getElementById("edit").onclick = () => { ta.value = contentEl.textContent; editor.classList.add("on"); ta.focus(); };
+    document.getElementById("cancel").onclick = () => editor.classList.remove("on");
+    document.getElementById("done").onclick = () => {
+      render(ta.value); localStorage.setItem(LS, ta.value);
+      editor.classList.remove("on"); sendText(); setStatus("저장·전송됨", true); setTimeout(refreshStatus, 1500);
+    };
     document.getElementById("reload").onclick = async () => {
-      try { await loadFile(); publish(T_VER, { t: stamp() }, true); setStatus("새로고침 전송됨", true); setTimeout(refreshStatus, 1500); }
+      try { localStorage.removeItem(LS); await loadFile(); sendText(); setStatus("data.txt로 초기화됨", true); setTimeout(refreshStatus, 1500); }
       catch (e) { setStatus(e.message); }
     };
     setInterval(refreshStatus, 3000);
   } else {
-    let lastT = 0, lastVer = 0, lastP = 0;
+    let lastT = 0, lastTx = 0, lastP = 0;
     let target = 0, cur = 0, raf = 0;
     const step = () => {
-      cur += (target - cur) * 0.35;
+      cur += (target - cur) * 0.6;
       if (Math.abs(target - cur) < 0.5) cur = target;
       scroller.scrollTop = cur;
       raf = cur === target ? 0 : requestAnimationFrame(step);
@@ -153,8 +178,8 @@ function start(role) {
         if (!packet.retain) hostAliveAt = Date.now();   // 저장된 옛 메시지는 '호스트 살아있음'으로 안 침
         if (m.t > lastT) { lastT = m.t; apply(m.p); }
         refreshStatus();
-      } else if (topic === T_VER) {
-        if (m.t > lastVer) { lastVer = m.t; loadFile().then(() => apply(lastP)).catch(() => {}); }
+      } else if (topic === T_TEXT) {
+        if (m.t > lastTx) { lastTx = m.t; render(m.text); apply(lastP); }
       }
     }));
     setInterval(refreshStatus, 1500);
